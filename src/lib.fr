@@ -1,6 +1,4 @@
-//! The CRC-32 checksum (IEEE 802.3, the one in zlib, gzip, PNG and zip),
-//! with the API of Rust's `crc32fast` crate (Go's `hash/crc32` with the
-//! IEEE table).
+//! The CRC-32 checksum (IEEE 802.3, as used in zlib, gzip, PNG and zip).
 //!
 //! The tables are computed at compile time; the loop takes 8 bytes a step
 //! (slicing-by-8).
