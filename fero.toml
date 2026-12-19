@@ -1,6 +1,6 @@
 [package]
 name = "crc32"
-version = "0.1.0"
+version = "0.1.1"
 description = "Fast IEEE 802.3 CRC-32 checksum"
 license = "MIT"
 repository = "https://github.com/fero-crates/crc32"
