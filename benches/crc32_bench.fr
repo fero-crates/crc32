@@ -1,0 +1,51 @@
+use std::bench::{Bencher, black_box};
+
+use crc32::{Hasher, combine, hash};
+
+fn make_bytes(len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut x: u32 = 0x1234_5678;
+    for _ in 0..len {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        out.push((x >> 24) as u8);
+    }
+    out
+}
+
+#[bench]
+fn crc32_hash_1k(b: &mut Bencher) {
+    let data = make_bytes(1024);
+    b.set_bytes(data.len() as u64);
+    b.iter(|| black_box(hash(black_box(data.as_slice()))));
+}
+
+#[bench]
+fn crc32_hash_64k(b: &mut Bencher) {
+    let data = make_bytes(64 * 1024);
+    b.set_bytes(data.len() as u64);
+    b.iter(|| black_box(hash(black_box(data.as_slice()))));
+}
+
+#[bench]
+fn crc32_streaming_64k(b: &mut Bencher) {
+    let data = make_bytes(64 * 1024);
+    b.set_bytes(data.len() as u64);
+    b.iter(|| {
+        let mut h = Hasher::new();
+        let mut offset = 0;
+        while offset < data.len() {
+            let end = offset + 4096;
+            h.update(black_box(&data[offset..end]));
+            offset = end;
+        }
+        black_box(h.finalize())
+    });
+}
+
+#[bench]
+fn crc32_combine_64k(b: &mut Bencher) {
+    let a = make_bytes(64 * 1024);
+    let c1 = hash(a.as_slice());
+    let c2 = hash(&a[..32 * 1024]);
+    b.iter(|| black_box(combine(black_box(c1), black_box(c2), black_box(32 * 1024))));
+}
