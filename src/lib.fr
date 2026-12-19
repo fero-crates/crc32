@@ -257,8 +257,7 @@ fn multmodp(a: u32, b0: u32) -> u32 {
 }
 
 /// Computes the CRC of `A` followed by `B` from `crc1` (the CRC of `A`),
-/// `crc2` (the CRC of `B`) and `len2` (the length of `B`), as zlib's
-/// `crc32_combine`.
+/// `crc2` (the CRC of `B`), and `len2` (the length of `B`).
 ///
 /// # Examples
 ///
