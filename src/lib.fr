@@ -20,6 +20,8 @@
 //! assert_eq!(h.finalize(), 0xcbf43926);
 //! ```
 
+#![deny(missing_docs)]
+
 use std::{default::Default, io, result::Result::Ok};
 
 const POLY: u32 = 0xedb88320;
