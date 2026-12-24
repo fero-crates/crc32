@@ -99,13 +99,13 @@ fn update_crc(crc: u32, data: &[u8]) -> u32 {
 /// assert_eq!(crc32::hash(b"hello world"), 0x0d4a1185);
 /// ```
 pub fn hash(data: &[u8]) -> u32 {
-    update_crc(0, data)
+    Hasher::hash(data)
 }
 
 /// A running CRC-32, fed bytes in any number of parts.
 ///
-/// It also implements [`std::hash::Hasher`] (`finish` is the CRC) and
-/// [`std::io::Write`], so it can be the target of [`std::io::copy`].
+/// It also implements `std::hash::Hasher` (`finish` is the CRC) and
+/// `std::io::Write`, so it can be the target of `std::io::copy`.
 ///
 /// # Examples
 ///
@@ -130,6 +130,20 @@ impl Hasher {
             state: 0,
             amount: 0,
         }
+    }
+
+    /// Computes the CRC-32 of `data` in a single pass.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use crc32::Hasher;
+    ///
+    /// assert_eq!(Hasher::hash(b""), 0);
+    /// assert_eq!(Hasher::hash(b"123456789"), 0xcbf43926);
+    /// ```
+    pub fn hash(data: &[u8]) -> u32 {
+        update_crc(0, data)
     }
 
     /// Creates a running CRC that continues from `init`, the CRC of some
@@ -208,8 +222,38 @@ impl Hasher {
     /// assert_eq!(a.finalize(), 0xcbf43926);
     /// ```
     pub fn combine(&mut self, other: &Hasher) {
-        self.state = combine(self.state, other.state, other.amount);
+        self.state = Hasher::combine_checksums(self.state, other.state, other.amount);
         self.amount += other.amount;
+    }
+
+    /// Computes the CRC of `A` followed by `B` from `crc1` (the CRC of `A`),
+    /// `crc2` (the CRC of `B`), and `len2` (the length of `B`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use crc32::Hasher;
+    ///
+    /// let c = Hasher::combine_checksums(Hasher::hash(b"1234"), Hasher::hash(b"56789"), 5);
+    /// assert_eq!(c, 0xcbf43926);
+    /// ```
+    pub fn combine_checksums(crc1: u32, crc2: u32, len2: u64) -> u32 {
+        // x^(8 * len2) mod p, by squaring: x^(2^k) for each set bit.
+        let mut sq = 1u32 << 30; // x^1
+        for _ in 0..3 {
+            sq = multmodp(sq, sq);
+        }
+        // sq = x^8: one byte.
+        let mut p = 1u32 << 31; // x^0
+        let mut n = len2;
+        while n != 0 {
+            if n & 1 != 0 {
+                p = multmodp(sq, p);
+            }
+            sq = multmodp(sq, sq);
+            n = n >> 1;
+        }
+        multmodp(p, crc1) ^ crc2
     }
 }
 
@@ -258,32 +302,105 @@ fn multmodp(a: u32, b0: u32) -> u32 {
     p
 }
 
-/// Computes the CRC of `A` followed by `B` from `crc1` (the CRC of `A`),
-/// `crc2` (the CRC of `B`), and `len2` (the length of `B`).
-///
-/// # Examples
-///
-/// ```
-/// use crc32;
-///
-/// let c = crc32::combine(crc32::hash(b"1234"), crc32::hash(b"56789"), 5);
-/// assert_eq!(c, 0xcbf43926);
-/// ```
-pub fn combine(crc1: u32, crc2: u32, len2: u64) -> u32 {
-    // x^(8 * len2) mod p, by squaring: x^(2^k) for each set bit.
-    let mut sq = 1u32 << 30; // x^1
-    for _ in 0..3 {
-        sq = multmodp(sq, sq);
+#[cfg(test)]
+mod tests {
+    use std::{hash::Hasher as StdHasher, io::Write, vec::Vec};
+
+    use super::{Hasher, hash};
+
+    #[test]
+    fn known_vectors() {
+        assert_eq!(hash(b""), 0x0000_0000);
+        assert_eq!(Hasher::hash(b""), 0x0000_0000);
+        assert_eq!(hash(b"123456789"), 0xcbf4_3926);
+        assert_eq!(Hasher::hash(b"123456789"), 0xcbf4_3926);
+        assert_eq!(hash(b"hello world"), 0x0d4a_1185);
+        assert_eq!(
+            hash(b"The quick brown fox jumps over the lazy dog"),
+            0x414f_a339
+        );
     }
-    // sq = x^8: one byte.
-    let mut p = 1u32 << 31; // x^0
-    let mut n = len2;
-    while n != 0 {
-        if n & 1 != 0 {
-            p = multmodp(sq, p);
+
+    #[test]
+    fn incremental_and_reset() {
+        let data = b"The quick brown fox jumps over the lazy dog";
+        let expected = hash(data);
+
+        // Single-byte updates
+        let mut h = Hasher::new();
+        for i in 0..data.len() {
+            h.update(&data[i..i + 1]);
         }
-        sq = multmodp(sq, sq);
-        n = n >> 1;
+        assert_eq!(h.finalize(), expected);
+
+        // Mixed chunk sizes (exercises both slicing-by-8 and tail loop)
+        let mut h2 = Hasher::default();
+        h2.update(&data[..3]);
+        h2.update(&data[3..19]);
+        h2.update(&data[19..]);
+        assert_eq!(h2.finalize(), expected);
+
+        // Reset and reuse
+        let mut h3 = Hasher::new();
+        h3.update(b"discarded");
+        h3.reset();
+        h3.update(b"123456789");
+        assert_eq!(h3.finalize(), 0xcbf4_3926);
+
+        // Continue from initial checksum
+        let mut h4 = Hasher::new_with_initial(hash(b"1234"));
+        h4.update(b"56789");
+        assert_eq!(h4.finalize(), 0xcbf4_3926);
     }
-    multmodp(p, crc1) ^ crc2
+
+    #[test]
+    fn combine_hashers_and_checksums() {
+        let mut a = Hasher::new();
+        a.update(b"1234");
+        let mut b = Hasher::new();
+        b.update(b"56789");
+        a.combine(&b);
+        assert_eq!(a.finalize(), 0xcbf4_3926);
+
+        // combine_checksums directly
+        let c1 = Hasher::hash(b"1234");
+        let c2 = Hasher::hash(b"56789");
+        assert_eq!(Hasher::combine_checksums(c1, c2, 5), 0xcbf4_3926);
+        assert_eq!(Hasher::combine_checksums(c1, 0, 0), c1);
+        assert_eq!(Hasher::combine_checksums(0, c2, 5), c2);
+
+        // new_with_initial_len + combine
+        let left = Hasher::new_with_initial_len(c1, 4);
+        let right = Hasher::new_with_initial_len(c2, 5);
+        let mut merged = left;
+        merged.combine(&right);
+        assert_eq!(merged.finalize(), 0xcbf4_3926);
+
+        // Larger buffer split across arbitrary boundary
+        let mut buf = Vec::with_capacity(4096);
+        for i in 0..4096usize {
+            buf.push(((i * 31 + 7) & 0xff) as u8);
+        }
+        let split = 1337;
+        let combined = Hasher::combine_checksums(
+            hash(&buf[..split]),
+            hash(&buf[split..]),
+            (buf.len() - split) as u64,
+        );
+        assert_eq!(combined, hash(buf.as_slice()));
+    }
+
+    #[test]
+    fn std_traits_hasher_and_write() {
+        let mut h = Hasher::new();
+        StdHasher::write(&mut h, b"1234");
+        StdHasher::write(&mut h, b"56789");
+        assert_eq!(StdHasher::finish(&h), 0xcbf4_3926);
+
+        let mut w = Hasher::new();
+        assert_eq!(Write::write(&mut w, b"1234").unwrap(), 4);
+        assert_eq!(Write::write(&mut w, b"56789").unwrap(), 5);
+        assert!(Write::flush(&mut w).is_ok());
+        assert_eq!(w.finalize(), 0xcbf4_3926);
+    }
 }

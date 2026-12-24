@@ -1,6 +1,6 @@
 use std::bench::{Bencher, black_box};
 
-use crc32::{Hasher, combine, hash};
+use crc32::{Hasher, hash};
 
 fn make_bytes(len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
@@ -47,5 +47,11 @@ fn crc32_combine_64k(b: &mut Bencher) {
     let a = make_bytes(64 * 1024);
     let c1 = hash(a.as_slice());
     let c2 = hash(&a[..32 * 1024]);
-    b.iter(|| black_box(combine(black_box(c1), black_box(c2), black_box(32 * 1024))));
+    b.iter(|| {
+        black_box(Hasher::combine_checksums(
+            black_box(c1),
+            black_box(c2),
+            black_box(32 * 1024),
+        ))
+    });
 }
