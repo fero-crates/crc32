@@ -1,0 +1,84 @@
+use std::{hash::Hasher as StdHasher, io::Write, vec::Vec};
+
+use crc32::{self, Hasher};
+
+#[test]
+fn one_shot_and_incremental() {
+    assert_eq!(crc32::hash(b""), 0);
+    assert_eq!(crc32::hash(b"123456789"), 0xcbf4_3926);
+    assert_eq!(Hasher::hash(b"hello world"), 0x0d4a_1185);
+
+    let mut h = Hasher::new();
+    assert_eq!(h.amount(), 0);
+    assert_eq!(h.checksum(), 0);
+
+    h.update(b"hello ");
+    assert_eq!(h.amount(), 6);
+    let mid = h.checksum();
+    assert_eq!(mid, crc32::hash(b"hello "));
+
+    h.update(b"world");
+    assert_eq!(h.amount(), 11);
+    assert_eq!(h.checksum(), 0x0d4a_1185);
+    assert_eq!(h.finalize(), 0x0d4a_1185);
+}
+
+#[test]
+fn unaligned_offsets_match_byte_updates() {
+    let mut data = Vec::with_capacity(256);
+    for i in 0..256usize {
+        data.push(((i * 37 + 11) & 0xff) as u8);
+    }
+
+    for offset in 0..8usize {
+        let sub = &data[offset..offset + 100];
+        let fast = crc32::hash(sub);
+
+        let mut slow = Hasher::new();
+        for i in 0..sub.len() {
+            slow.update(&sub[i..i + 1]);
+        }
+        assert_eq!(fast, slow.finalize());
+    }
+}
+
+#[test]
+fn reset_initial_and_combine() {
+    let mut h = Hasher::new();
+    h.update(b"temporary");
+    h.reset();
+    assert_eq!(h.amount(), 0);
+    assert_eq!(h.checksum(), 0);
+    h.update(b"1234");
+
+    let mut tail = Hasher::new();
+    tail.update(b"56789");
+
+    h.combine(&tail);
+    assert_eq!(h.amount(), 9);
+    assert_eq!(h.checksum(), 0xcbf4_3926);
+
+    let mut continued = Hasher::new_with_initial_len(crc32::hash(b"1234"), 4);
+    continued.combine(&Hasher::new_with_initial_len(crc32::hash(b"56789"), 5));
+    assert_eq!(continued.amount(), 9);
+    assert_eq!(continued.finalize(), 0xcbf4_3926);
+
+    assert_eq!(
+        Hasher::combine_checksums(crc32::hash(b"1234"), crc32::hash(b"56789"), 5),
+        0xcbf4_3926
+    );
+}
+
+#[test]
+fn std_hasher_and_io_write() {
+    let mut h = Hasher::default();
+    StdHasher::write(&mut h, b"The quick brown fox ");
+    StdHasher::write(&mut h, b"jumps over the lazy dog");
+    assert_eq!(StdHasher::finish(&h), 0x414f_a339);
+
+    let mut w = Hasher::new();
+    assert_eq!(Write::write(&mut w, b"123456789").unwrap(), 9);
+    assert!(Write::flush(&mut w).is_ok());
+    assert_eq!(w.amount(), 9);
+    assert_eq!(w.finalize(), 0xcbf4_3926);
+}

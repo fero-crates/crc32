@@ -4,7 +4,7 @@
 //! (slicing-by-8).
 //!
 //! A CRC detects accidental corruption, not deliberate tampering: use
-//! `std::crypto::sha2` or a MAC for that.
+//! `crypto::sha2` or a MAC for that.
 //!
 //! # Examples
 //!
@@ -67,8 +67,8 @@ fn update_crc(crc: u32, data: &[u8]) -> u32 {
     let p = data.as_ptr();
     let mut i = 0;
     while i + 8 <= n {
-        // Little-endian load of 8 bytes (every target is little-endian).
-        let w = unsafe { *(p.add(i) as *const u64) };
+        // Unaligned little-endian load of 8 bytes.
+        let w = u64::from_le(unsafe { std::ptr::read_unaligned(p.add(i) as *const u64) });
         let lo = c ^ (w as u32);
         let hi = (w >> 32) as u32;
         c = t[1792 + (lo & 0xff) as usize]
@@ -125,7 +125,7 @@ pub struct Hasher {
 
 impl Hasher {
     /// Creates a CRC of no bytes (whose value is 0).
-    pub fn new() -> Hasher {
+    pub const fn new() -> Hasher {
         Hasher {
             state: 0,
             amount: 0,
@@ -158,7 +158,7 @@ impl Hasher {
     /// h.update(b"56789");
     /// assert_eq!(h.finalize(), 0xcbf43926);
     /// ```
-    pub fn new_with_initial(init: u32) -> Hasher {
+    pub const fn new_with_initial(init: u32) -> Hasher {
         Hasher {
             state: init,
             amount: 0,
@@ -170,11 +170,22 @@ impl Hasher {
     ///
     /// The length matters only when this hasher is later passed to
     /// [`Hasher::combine`].
-    pub fn new_with_initial_len(init: u32, amount: u64) -> Hasher {
+    pub const fn new_with_initial_len(init: u32, amount: u64) -> Hasher {
         Hasher {
             state: init,
             amount,
         }
+    }
+
+    /// Returns the number of bytes fed to the hasher so far.
+    pub const fn amount(&self) -> u64 {
+        self.amount
+    }
+
+    /// Returns the current CRC-32 of all the bytes fed so far without
+    /// consuming the hasher.
+    pub const fn checksum(&self) -> u32 {
+        self.state
     }
 
     /// Feeds `buf` to the CRC.
@@ -350,7 +361,26 @@ mod tests {
         // Continue from initial checksum
         let mut h4 = Hasher::new_with_initial(hash(b"1234"));
         h4.update(b"56789");
+        assert_eq!(h4.amount(), 5);
+        assert_eq!(h4.checksum(), 0xcbf4_3926);
         assert_eq!(h4.finalize(), 0xcbf4_3926);
+    }
+
+    #[test]
+    fn unaligned_slices() {
+        let mut buf = Vec::with_capacity(128);
+        for i in 0..128usize {
+            buf.push(((i * 73 + 19) & 0xff) as u8);
+        }
+        for offset in 0..8usize {
+            let slice = &buf[offset..offset + 65];
+            let mut byte_by_byte = Hasher::new();
+            for i in 0..slice.len() {
+                byte_by_byte.update(&slice[i..i + 1]);
+            }
+            assert_eq!(hash(slice), byte_by_byte.checksum());
+            assert_eq!(byte_by_byte.amount(), 65);
+        }
     }
 
     #[test]
